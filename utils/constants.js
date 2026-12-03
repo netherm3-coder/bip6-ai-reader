@@ -13,18 +13,11 @@ export const COLOR = {
   NEUTRAL: 0x2c2c2e,
   NEUTRAL_PRESS: 0x48484a,
   WARN: 0xff9f0a,
-  CLAUDE: 0xd97757,
-  GEMINI: 0x6c8cff,
   BOOK: 0x2fc6a0,
   BOOK_TEXT: 0xe6e6e6,
   HEADING: 0xffc96b,
   DANGER: 0xff6b5e,
   DANGER_PRESS: 0x8a2d26
-}
-
-export const SOURCE_COLOR = {
-  claude: COLOR.CLAUDE,
-  gemini: COLOR.GEMINI
 }
 
 // Висота системного рядка стану на квадратних екранах (назва програми + час).

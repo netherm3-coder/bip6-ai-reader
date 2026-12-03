@@ -1,4 +1,4 @@
-import { cleanText, makeTitle, looksLikeOnlyLink, detectSource } from './clean.js'
+import { cleanText, makeTitle, looksLikeOnlyLink } from './clean.js'
 import { createClient, validRepo } from './github.js'
 import { initBooks } from './books-ui.js'
 
@@ -12,7 +12,6 @@ const TOKEN_URL =
     expires_in: 'none',
     contents: 'write'
   }).toString()
-const SRC_NAMES = { claude: 'Claude', gemini: 'Gemini' }
 const ERR = {
   unauthorized: 'Токен недійсний або прострочений — встав новий у налаштуваннях.',
   forbidden: 'Токен без права запису. Потрібен доступ Contents: Read and write до bip6-ai-inbox.',
@@ -64,7 +63,6 @@ const session = {
 const state = {
   token: local.get('token', ''),
   repo: local.get('repo', DEFAULT_REPO),
-  src: local.get('src', 'claude') === 'gemini' ? 'gemini' : 'claude',
   items: [],
   check: null, // { ok, code, name }
   busy: false,
@@ -154,13 +152,11 @@ function renderList() {
     return
   }
   state.items.forEach((item) => {
-    const src = SRC_NAMES[item.src] ? item.src : 'claude'
     box.appendChild(
       el('div', { class: 'row' }, [
-        el('span', { class: 'src-dot c-' + src }),
         el('div', { class: 'r-main' }, [
           el('div', { class: 'r-t', text: item.title || 'Без назви' }),
-          el('div', { class: 'r-s', text: SRC_NAMES[src] + ' · ' + fmtTime(item.ts) })
+          el('div', { class: 'r-s', text: fmtTime(item.ts) })
         ]),
         el(
           'button',
@@ -244,25 +240,7 @@ function showResult(kind, head, title, actions) {
 
 function showSent(entry) {
   state.lastEntry = entry
-  const other = entry.src === 'gemini' ? 'claude' : 'gemini'
-  showResult('ok', '✓ На годиннику · ' + SRC_NAMES[entry.src], '«' + entry.title + '»', [
-    { label: 'Це ' + SRC_NAMES[other], onClick: () => retag(entry, other) },
-    { label: 'Скасувати', danger: true, onClick: () => undo(entry) }
-  ])
-}
-
-async function retag(entry, src) {
-  if (state.busy) return
-  state.busy = true
-  try {
-    state.items = await client().setSource(entry.id, src)
-    renderList()
-    showSent(Object.assign({}, entry, { src }))
-  } catch (e) {
-    showResult('err', 'Не вдалося змінити', errText(e))
-  } finally {
-    state.busy = false
-  }
+  showResult('ok', '✓ На годиннику', '«' + entry.title + '»', [{ label: 'Скасувати', danger: true, onClick: () => undo(entry) }])
 }
 
 async function undo(entry) {
@@ -295,11 +273,11 @@ function forgetLast(id) {
   if (state.last && state.last.id === id) state.last = null
 }
 
-async function send(raw, hint) {
+async function send(raw) {
   if (state.busy) return false
   const source = String(raw || '')
   if (!state.token) {
-    session.set('pending', JSON.stringify({ raw: source, hint: hint || '' }))
+    session.set('pending', JSON.stringify({ raw: source }))
     openSettings('Встав токен — і текст одразу піде на годинник.')
     return false
   }
@@ -330,8 +308,7 @@ async function send(raw, hint) {
         return false
       }
     }
-    const src = hint || detectSource(source) || state.src
-    const { entry, items } = await client().add({ text, src, title: makeTitle(text) })
+    const { entry, items } = await client().add({ text, title: makeTitle(text) })
     state.items = items
     state.last = { text, at: now, id: entry.id, title: entry.title }
     renderList()
@@ -549,7 +526,7 @@ async function saveSettings() {
     if (pending) {
       try {
         const p = JSON.parse(pending)
-        const sent = await send(p.raw, p.hint)
+        const sent = await send(p.raw)
         if (sent && $('pasteBox').value === p.raw) clearBox()
       } catch (e) {}
     }
@@ -560,22 +537,13 @@ async function saveSettings() {
   }
 }
 
-// ---------- джерело ----------
-
-function renderSource() {
-  document.querySelectorAll('#srcSeg button').forEach((b) => {
-    b.setAttribute('aria-pressed', String(b.dataset.src === state.src))
-  })
-}
-
 // ---------- «Поділитися» ----------
 
 function shareFrom(title, text, url) {
   let raw = text
   if (url && raw.indexOf(url) < 0 && !text) raw = url
   if (!raw && title) raw = title
-  const hint = /gemini/i.test(title) ? 'gemini' : /claude/i.test(title) ? 'claude' : ''
-  return raw ? { raw, hint } : null
+  return raw ? { raw } : null
 }
 
 // Старий спосіб «Поділитися» — параметри в адресі (поки телефон не оновив установлену сторінку).
@@ -653,14 +621,6 @@ async function init() {
   $('boxSend').addEventListener('click', submitBox)
   $('boxClear').addEventListener('click', clearBox)
   updateBox()
-  document.querySelectorAll('#srcSeg button').forEach((b) =>
-    b.addEventListener('click', () => {
-      state.src = b.dataset.src === 'gemini' ? 'gemini' : 'claude'
-      local.set('src', state.src)
-      renderSource()
-    })
-  )
-  renderSource()
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {})
@@ -688,7 +648,7 @@ async function init() {
   }
   checkConnection().then(() => {
     loadList()
-    if (shared) send(shared.raw, shared.hint)
+    if (shared) send(shared.raw)
   })
 }
 

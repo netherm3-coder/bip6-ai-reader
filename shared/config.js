@@ -8,8 +8,3 @@ export const SETTINGS_KEYS = {
   CHECK: 'check',
   STATUS: 'status'
 }
-
-export const SOURCE_NAMES = {
-  claude: 'Claude',
-  gemini: 'Gemini'
-}

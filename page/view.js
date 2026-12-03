@@ -1,21 +1,27 @@
-// Повний текст відповіді. Якщо його ще немає на годиннику — бере з телефона.
+// Відкритий текст. Якщо в ньому 2+ розділи (рядки з «#») — спершу зміст:
+// «Продовжити» з останнього відкритого розділу і список розділів. Інакше —
+// суцільний текст, як раніше. Якщо тексту ще немає на годиннику — бере з телефона.
 
 import * as hmUI from '@zos/ui'
-import { back, replace } from '@zos/router'
+import { back, replace, push } from '@zos/router'
 import { getDeviceInfo } from '@zos/device'
 import { BasePage } from '@zeppos/zml/base-page'
-import { loadIndex, readText, writeText, markSeen } from '../utils/cache'
+import { loadIndex, readText, writeText, markSeen, getLastSection } from '../utils/cache'
+import { parseSections, isHeading, headingTitle, preview, plural } from '../utils/sections'
 import { formatStamp } from '../utils/time'
-import { COLOR, SOURCE_COLOR, STATUS_BAR_H, MAX_SHOWN } from '../utils/constants'
-import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted } from '../utils/ui'
+import { COLOR, STATUS_BAR_H, MAX_SHOWN } from '../utils/constants'
+import { statusBar, parseParams, textHeight, splitChunks, setProps, removeWidget, markStarted, tappable, fitText } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { errorMessage, bleCode } from '../utils/messages'
-import { SOURCE_NAMES } from '../shared/config'
 
 const PAD_X = 22
 const TITLE_SIZE = 30
 const BODY_SIZE = 26
 const CHUNK = 500
+// Зміст
+const ROW_X = 16
+const ROW_TITLE = 26
+const ROW_GAP = 10
 
 Page(
   BasePage({
@@ -26,6 +32,8 @@ Page(
       markStarted()
       this.id = String(p.id || '')
       this.destroyed = false
+      this.navigating = false
+      this.tocWidgets = []
       this.idx = loadIndex()
       this.item = this.idx.items.find((i) => i.id === this.id) || null
     },
@@ -58,20 +66,12 @@ Page(
       }
 
       const item = this.item
-      hmUI.createWidget(hmUI.widget.FILL_RECT, {
-        x: PAD_X,
-        y: y + 9,
-        w: 12,
-        h: 12,
-        radius: 6,
-        color: SOURCE_COLOR[item.src] || COLOR.CLAUDE
-      })
       hmUI.createWidget(hmUI.widget.TEXT, {
-        x: PAD_X + 20,
+        x: PAD_X,
         y,
-        w: textW - 20,
+        w: textW,
         h: 30,
-        text: (SOURCE_NAMES[item.src] || 'Claude') + ' · ' + formatStamp(item.ts),
+        text: formatStamp(item.ts),
         text_size: 20,
         color: COLOR.TEXT_DIM,
         align_h: hmUI.align.LEFT,
@@ -118,10 +118,26 @@ Page(
       }
 
       markSeen(this.idx, item.id)
+      this.sections = parseSections(text)
+      if (this.sections.length >= 2) {
+        this.tocTop = y
+        this.lastShown = getLastSection(item.id)
+        this.renderToc()
+        return
+      }
+      this.renderPlain(text, title, y)
+    },
+
+    // ---------- суцільний текст (без розділів) ----------
+
+    renderPlain(text, title, y) {
+      const W = this.W
+      const textW = W - PAD_X * 2
       // Заголовок узято з першого рядка — не повторюємо його в тексті.
       let body = text
       const firstNl = body.indexOf('\n')
-      const firstLine = (firstNl < 0 ? body : body.slice(0, firstNl)).trim()
+      let firstLine = (firstNl < 0 ? body : body.slice(0, firstNl)).trim()
+      if (isHeading(firstLine)) firstLine = headingTitle(firstLine)
       if (title && firstLine === title) body = firstNl < 0 ? '' : body.slice(firstNl + 1).replace(/^\s*\n/, '')
       let cut = false
       if (body.length > MAX_SHOWN) {
@@ -170,8 +186,165 @@ Page(
       hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG })
     },
 
-    backButton(y, W) {
-      hmUI.createWidget(hmUI.widget.BUTTON, {
+    // ---------- зміст ----------
+
+    renderToc() {
+      this.tocWidgets.forEach(removeWidget)
+      this.tocWidgets = []
+      const keep = (w) => {
+        this.tocWidgets.push(w)
+        return w
+      }
+      const W = this.W
+      const secs = this.sections
+      const auto = !!secs[0].auto
+      const x = ROW_X
+      const w = W - ROW_X * 2
+      let y = this.tocTop
+
+      const count = secs.length + ' ' + (auto ? plural(secs.length, ['сторінка', 'сторінки', 'сторінок']) : plural(secs.length, ['розділ', 'розділи', 'розділів']))
+      keep(
+        hmUI.createWidget(hmUI.widget.TEXT, {
+          x: PAD_X,
+          y,
+          w: W - PAD_X * 2,
+          h: 30,
+          text: 'Зміст · ' + count,
+          text_size: 20,
+          color: COLOR.TEXT_DIM,
+          align_h: hmUI.align.LEFT,
+          align_v: hmUI.align.CENTER_V,
+          text_style: hmUI.text_style.ELLIPSIS
+        })
+      )
+      y += 38
+
+      // «Продовжити» — з розділу, відкритого востаннє.
+      const last = this.lastShown
+      if (last !== null && last < secs.length) {
+        const h = 92
+        const cy = y
+        const bg = keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x, y, w, h, radius: 20, color: COLOR.ACCENT }))
+        const label = keep(
+          hmUI.createWidget(hmUI.widget.TEXT, {
+            x: x + 22,
+            y: y + 10,
+            w: w - 44,
+            h: 30,
+            text: 'Продовжити',
+            text_size: 20,
+            color: COLOR.TEXT,
+            align_h: hmUI.align.LEFT,
+            align_v: hmUI.align.CENTER_V,
+            text_style: hmUI.text_style.ELLIPSIS
+          })
+        )
+        const name = keep(
+          hmUI.createWidget(hmUI.widget.TEXT, {
+            x: x + 22,
+            y: y + 42,
+            w: w - 44,
+            h: 38,
+            text: secs[last].title,
+            text_size: ROW_TITLE,
+            color: COLOR.TEXT,
+            align_h: hmUI.align.LEFT,
+            align_v: hmUI.align.CENTER_V,
+            text_style: hmUI.text_style.ELLIPSIS
+          })
+        )
+        tappable(
+          [bg, label, name],
+          () => this.openSection(last),
+          (on) => setProps(bg, { x, y: cy, w, h, radius: 20, color: on ? COLOR.ACCENT_PRESS : COLOR.ACCENT })
+        )
+        y += h + ROW_GAP + 6
+      }
+
+      secs.forEach((s, i) => {
+        y = this.tocRow(s, i, y, auto, keep) + ROW_GAP
+      })
+
+      y += 14
+      keep(this.backButtonWidget(y, W))
+      y += 60
+      keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG }))
+    },
+
+    // Рядок змісту: назва в один-два рядки; для «Сторінка N» — ще перші слова.
+    tocRow(s, i, y, auto, keep) {
+      const x = ROW_X
+      const w = this.W - ROW_X * 2
+      const textX = x + 28
+      const textW = w - 44
+      const title = fitText(s.title, ROW_TITLE, textW, 2)
+      const titleH = Math.max(38, textHeight(title, ROW_TITLE, textW) + 4)
+      const hint = auto ? preview(s.body, 60) : ''
+      const h = 16 + titleH + (hint ? 28 : 0) + 14
+      const bg = keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x, y, w, h, radius: 20, color: COLOR.CARD }))
+      const current = this.lastShown === i
+      const bar = keep(
+        hmUI.createWidget(hmUI.widget.FILL_RECT, {
+          x: x + 10,
+          y: y + 18,
+          w: 6,
+          h: h - 36,
+          radius: 3,
+          color: current ? COLOR.ACCENT : COLOR.LINE
+        })
+      )
+      const name = keep(
+        hmUI.createWidget(hmUI.widget.TEXT, {
+          x: textX,
+          y: y + 14,
+          w: textW,
+          h: titleH,
+          text: title,
+          text_size: ROW_TITLE,
+          color: COLOR.TEXT,
+          align_h: hmUI.align.LEFT,
+          align_v: hmUI.align.CENTER_V,
+          text_style: hmUI.text_style.WRAP
+        })
+      )
+      const widgets = [bg, bar, name]
+      if (hint) {
+        widgets.push(
+          keep(
+            hmUI.createWidget(hmUI.widget.TEXT, {
+              x: textX,
+              y: y + 14 + titleH,
+              w: textW,
+              h: 28,
+              text: hint,
+              text_size: 20,
+              color: COLOR.TEXT_DIM,
+              align_h: hmUI.align.LEFT,
+              align_v: hmUI.align.CENTER_V,
+              text_style: hmUI.text_style.ELLIPSIS
+            })
+          )
+        )
+      }
+      tappable(
+        widgets,
+        () => this.openSection(i),
+        (on) => setProps(bg, { x, y, w, h, radius: 20, color: on ? COLOR.CARD_PRESS : COLOR.CARD })
+      )
+      return y + h
+    },
+
+    openSection(n) {
+      if (this.navigating || this.destroyed) return
+      this.navigating = true
+      push({ url: 'page/section', params: JSON.stringify({ id: this.id, n }) })
+      setTimeout(() => {
+        this.navigating = false
+      }, 600)
+    },
+
+    backButtonWidget(y, W) {
+      return hmUI.createWidget(hmUI.widget.BUTTON, {
         x: 60,
         y,
         w: W - 120,
@@ -184,6 +357,10 @@ Page(
         color: COLOR.TEXT,
         click_func: () => back()
       })
+    },
+
+    backButton(y, W) {
+      this.backButtonWidget(y, W)
       return y + 60
     },
 
@@ -217,6 +394,13 @@ Page(
 
     onResume() {
       refreshScreen()
+      // Повернулися з розділу: оновити «Продовжити» й позначку поточного розділу.
+      if (this.destroyed || !this.sections || this.sections.length < 2) return
+      const last = getLastSection(this.id)
+      if (last !== this.lastShown) {
+        this.lastShown = last
+        this.renderToc()
+      }
     },
 
     onDestroy() {

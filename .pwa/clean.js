@@ -1,4 +1,5 @@
-// Перетворення відповіді Claude / Gemini (markdown) на чистий текст для годинника.
+// Перетворення відповіді AI (markdown) на чистий текст для годинника.
+// Заголовки лишаються з «#» на початку: за ними годинник будує зміст.
 
 export const MAX_TEXT = 20000
 
@@ -132,7 +133,7 @@ export function cleanText(input) {
     let m = line.match(/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/)
     if (m) {
       if (out.length && out[out.length - 1] !== '') out.push('')
-      out.push(inline(m[1]))
+      out.push('# ' + inline(m[1]))
       return
     }
     m = line.match(/^(\s*)>\s?(.*)$/)
@@ -186,11 +187,4 @@ export function makeTitle(text) {
 export function looksLikeOnlyLink(text) {
   const t = String(text || '').trim()
   return /^https?:\/\/\S+$/.test(t)
-}
-
-export function detectSource(text) {
-  const t = String(text || '')
-  if (/gemini\.google\.com|g\.co\/gemini/i.test(t)) return 'gemini'
-  if (/claude\.ai\//i.test(t)) return 'claude'
-  return ''
 }

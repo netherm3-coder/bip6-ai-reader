@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>На годинник</title>
-<meta name="description" content="Відповіді Claude і Gemini та книги — на годинник Amazfit Bip 6">
+<meta name="description" content="Відповіді AI та книги — на годинник Amazfit Bip 6">
 <meta name="theme-color" content="#0b0b0d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -22,8 +22,6 @@
     --ok: #34c759;
     --warn: #ff9f0a;
     --bad: #ff453a;
-    --claude: #d97757;
-    --gemini: #6c8cff;
     --book: #2fc6a0;
     --radius: 18px;
   }
@@ -47,11 +45,6 @@
   .icon-btn { width: 44px; height: 44px; border-radius: 14px; background: var(--card); display: grid; place-items: center; flex: none; }
   .icon-btn svg { width: 22px; height: 22px; }
 
-  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--card); padding: 5px; border-radius: 16px; margin-top: 22px; }
-  .seg button { height: 46px; border-radius: 12px; background: transparent; color: var(--muted); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; }
-  .seg button[aria-pressed="true"] { background: var(--card-2); color: var(--text); }
-  .seg .src-dot { width: 10px; height: 10px; border-radius: 50%; }
-  .c-claude { background: var(--claude); } .c-gemini { background: var(--gemini); }
 
   .primary { width: 100%; height: 66px; margin-top: 12px; border-radius: var(--radius); background: var(--accent); color: #fff; font-size: 19px; font-weight: 650; display: flex; align-items: center; justify-content: center; gap: 10px; }
   .primary:active { background: var(--accent-press); }
@@ -108,7 +101,6 @@
   .list { background: var(--card); border-radius: var(--radius); overflow: hidden; }
   .row { display: flex; align-items: center; gap: 12px; padding: 13px 8px 13px 16px; border-top: 1px solid var(--line); }
   .row:first-child { border-top: 0; }
-  .row .src-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
   .row .r-main { flex: 1; min-width: 0; }
   .row .r-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row .r-s { color: var(--muted); font-size: 13px; margin-top: 2px; }
@@ -177,11 +169,6 @@
 </div>
 
 <main id="main">
-  <div class="seg" id="srcSeg" role="group" aria-label="Звідки відповідь">
-    <button type="button" data-src="claude" aria-pressed="true"><span class="src-dot c-claude"></span>Claude</button>
-    <button type="button" data-src="gemini" aria-pressed="false"><span class="src-dot c-gemini"></span>Gemini</button>
-  </div>
-
   <button class="primary" id="paste" type="button">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
     <span id="pasteLabel">Вставити й надіслати</span>

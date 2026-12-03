@@ -1,5 +1,6 @@
 // Збережені на годиннику відповіді: список у index.json і тексти в t_<id>.txt.
 // Так прочитане лишається доступним, коли телефона немає поруч.
+// sections.json — останній відкритий розділ кожного тексту (для «Продовжити»).
 
 import { readFileSync, writeFileSync, renameSync, rmSync, statSync } from '@zos/fs'
 
@@ -28,7 +29,6 @@ function normItem(raw) {
   if (!raw || !ID_RE.test(String(raw.id || ''))) return null
   return {
     id: String(raw.id),
-    src: raw.src === 'gemini' ? 'gemini' : 'claude',
     ts: Number(raw.ts) || 0,
     title: String(raw.title || ''),
     len: Number(raw.len) || 0
@@ -130,7 +130,7 @@ export function syncItems(idx, items, at) {
     next.length !== idx.items.length ||
     next.some((it, i) => {
       const o = idx.items[i]
-      return !o || o.id !== it.id || o.title !== it.title || o.src !== it.src
+      return !o || o.id !== it.id || o.title !== it.title
     })
   idx.items = next
   idx.seen = seen
@@ -144,4 +144,47 @@ export function markSeen(idx, id) {
   if (idx.seen[id]) return
   idx.seen[id] = 1
   saveIndex(idx)
+}
+
+// ---------- останній відкритий розділ ----------
+
+const SECTIONS = 'sections.json'
+const SECTIONS_MAX = 80
+
+function readSections() {
+  try {
+    if (!statSync({ path: SECTIONS })) return {}
+    const raw = readFileSync({ path: SECTIONS, options: { encoding: 'utf8' } })
+    const data = JSON.parse(raw)
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+// → номер розділу (з 0) або null, якщо текст ще не відкривали.
+export function getLastSection(id) {
+  const v = readSections()[id]
+  const n = Array.isArray(v) ? v[0] : v
+  return typeof n === 'number' && n >= 0 && Math.floor(n) === n ? n : null
+}
+
+export function setLastSection(id, n) {
+  if (!ID_RE.test(String(id || ''))) return
+  const map = readSections()
+  const old = map[id]
+  if (Array.isArray(old) && old[0] === n) return
+  map[id] = [n, Date.now()]
+  const ids = Object.keys(map)
+  if (ids.length > SECTIONS_MAX) {
+    ids
+      .sort((a, b) => ((map[a] && map[a][1]) || 0) - ((map[b] && map[b][1]) || 0))
+      .slice(0, ids.length - SECTIONS_MAX)
+      .forEach((k) => delete map[k])
+  }
+  try {
+    writeFileSync({ path: SECTIONS, data: JSON.stringify(map), options: { encoding: 'utf8' } })
+  } catch (e) {
+    console.log('cache: sections save failed ' + e)
+  }
 }

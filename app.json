@@ -5,8 +5,8 @@
     "appName": "AI Читалка",
     "appType": "app",
     "version": {
-      "code": 4,
-      "name": "1.1.2"
+      "code": 5,
+      "name": "1.2.0"
     },
     "icon": "icon.png",
     "vender": "netherm3",
@@ -25,7 +25,7 @@
     "default": {
       "module": {
         "page": {
-          "pages": ["page/index", "page/view", "page/books", "page/read", "page/bookmenu", "page/toc"]
+          "pages": ["page/index", "page/view", "page/section", "page/books", "page/read", "page/bookmenu", "page/toc"]
         },
         "app-side": {
           "path": "app-side/index"

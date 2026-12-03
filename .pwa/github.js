@@ -274,14 +274,14 @@ export function createClient({ token, repo, fetchImpl }) {
 
     readIndex,
 
-    async add({ text, src, title, now }) {
+    async add({ text, title, now }) {
       const ts = now || Date.now()
       const id = newId(ts)
       const put = await api('PUT', '/contents/m/' + id + '.txt', {
         message: 'add ' + id,
         content: encodeUtf8Base64(text)
       })
-      const entry = { id, src, ts, title, len: text.length, sha: put && put.content ? put.content.sha : '' }
+      const entry = { id, ts, title, len: text.length, sha: put && put.content ? put.content.sha : '' }
       let removed = []
       const items = await updateIndex((list) => {
         const next = [entry].concat(list.filter((i) => i.id !== id))
@@ -304,13 +304,6 @@ export function createClient({ token, repo, fetchImpl }) {
       }, 'index: delete ' + id)
       await deleteFile('m/' + id + '.txt', target && target.sha)
       return items
-    },
-
-    async setSource(id, src) {
-      return updateIndex(
-        (list) => list.map((i) => (i.id === id ? Object.assign({}, i, { src }) : i)),
-        'index: ' + id + ' → ' + src
-      )
     }
   }
 }

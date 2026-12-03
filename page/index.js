@@ -10,13 +10,12 @@ import { getDeviceInfo } from '@zos/device'
 import { BasePage } from '@zeppos/zml/base-page'
 import { loadIndex, syncItems, hasText, writeText } from '../utils/cache'
 import { formatStamp } from '../utils/time'
-import { COLOR, SOURCE_COLOR, STATUS_BAR_H, PREFETCH } from '../utils/constants'
+import { COLOR, STATUS_BAR_H, PREFETCH } from '../utils/constants'
 import { statusBar, setProps, removeWidget, globalData, markStarted } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { lastReadable, loadCfg, setSection } from '../utils/books'
 import { startSync, stopSync, syncInfo, phoneConnected } from '../utils/booksync'
 import { errorMessage, bleCode, transient } from '../utils/messages'
-import { SOURCE_NAMES } from '../shared/config'
 
 const ROW_H = 92
 const ROW_GAP = 10
@@ -199,7 +198,7 @@ Page(
         w: 6,
         h: ROW_H - 36,
         radius: 3,
-        color: SOURCE_COLOR[item.src] || COLOR.CLAUDE
+        color: COLOR.ACCENT
       })
       const titleW = w - 44 - (unseen ? 26 : 0)
       const title = hmUI.createWidget(hmUI.widget.TEXT, {
@@ -219,7 +218,7 @@ Page(
         y: y + 52,
         w: w - 44,
         h: 30,
-        text: (SOURCE_NAMES[item.src] || 'Claude') + ' · ' + formatStamp(item.ts),
+        text: formatStamp(item.ts),
         text_size: 20,
         color: COLOR.TEXT_DIM,
         align_h: hmUI.align.LEFT,

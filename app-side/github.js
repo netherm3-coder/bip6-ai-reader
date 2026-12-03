@@ -77,7 +77,6 @@ export function cleanItem(raw) {
   if (!raw || typeof raw !== 'object' || !ID_RE.test(String(raw.id || ''))) return null
   return {
     id: String(raw.id),
-    src: raw.src === 'gemini' ? 'gemini' : 'claude',
     ts: Number(raw.ts) || 0,
     title: String(raw.title || '').slice(0, 120),
     len: Number(raw.len) || 0
