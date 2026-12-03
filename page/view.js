@@ -1,20 +1,21 @@
 // Повний текст відповіді. Якщо його ще немає на годиннику — бере з телефона.
 // Мітки — рядки з «#» на початку («#1 ТИПИ», «## Заголовок»), виділені кольором.
 // Якщо в тексті є мітки, унизу екрана висить кнопка «▼ <назва наступної мітки>»:
-// тап — і ця мітка вгорі екрана. Нижня фізична кнопка робить те саме.
+// тап — і ця мітка вгорі екрана, утримати — попередня мітка. Після останньої — «Кінець»,
+// у кінці — «▲ На початок». Нижня фізична кнопка робить те саме (натиснути / утримати).
 // Для цього текст лежить у прокручуваному VIEW_CONTAINER, а кнопка — у другому,
 // нерухомому, поверх нього. Текст без міток показується як раніше.
 
 import * as hmUI from '@zos/ui'
 import { back, replace } from '@zos/router'
 import { getDeviceInfo } from '@zos/device'
-import { onKey, offKey, KEY_SHORTCUT, KEY_DOWN, KEY_EVENT_CLICK } from '@zos/interaction'
+import { onKey, offKey, KEY_SHORTCUT, KEY_DOWN, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction'
 import { BasePage } from '@zeppos/zml/base-page'
 import { loadIndex, readText, writeText, markSeen } from '../utils/cache'
 import { splitMarks } from '../utils/marks'
 import { formatStamp } from '../utils/time'
 import { COLOR, STATUS_BAR_H, MAX_SHOWN } from '../utils/constants'
-import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted, fitLine, downArrow } from '../utils/ui'
+import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted, fitLine, pickGlyph } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { errorMessage, bleCode } from '../utils/messages'
 
@@ -30,6 +31,8 @@ const JUMP_W = 250
 const JUMP_H = 56
 const JUMP_BOTTOM = 12
 const JUMP_SIZE = 22
+// Як часто перевіряти, куди прокручено текст (оновлює підпис кнопки після ручного прокручування).
+const POLL_MS = 400
 
 // Перший рядок дублює назву відповіді (її взято з нього) — не повторюємо.
 function dropTitle(blocks, title) {
@@ -60,14 +63,20 @@ Page(
       this.item = this.idx.items.find((i) => i.id === this.id) || null
       this.vc = null
       this.marks = []
-      // pos_y < 0, коли текст прокручено вниз (як у scrollTo). Перевіряється на ходу.
-      this.sign = -1
-      this.lastTop = 0
-      this.tracked = null
+      this.lastTop = 0 // куди стрибнули востаннє
+      this.frameTop = null // позиція з кадрів прокручування після останнього стрибка
+      this.frames = 0
+      this.getterOk = false // vc.pos_y показує живу позицію
+      this.prevGetter = null
+      this.wroteValue = null
+      this.longAt = 0
+      this.pollTimer = null
       this.jumpBtn = null
       this.jumpShown = true
       this.jumpLabel = ''
       this.keys = false
+      this.debugBox = null
+      this.debugTimer = null
     },
 
     build() {
@@ -132,7 +141,7 @@ Page(
       }
 
       let y = (this.vc ? 0 : STATUS_BAR_H) + 6
-      this.add(hmUI.widget.TEXT, {
+      const stamp = this.add(hmUI.widget.TEXT, {
         x: PAD_X,
         y,
         w: textW,
@@ -251,6 +260,8 @@ Page(
       this.maxScroll = Math.max(0, y + 2 - this.viewH)
       this.makeJump()
       this.watchKeys()
+      this.watchDebug(stamp)
+      this.startPoll()
     },
 
     add(type, props) {
@@ -277,7 +288,8 @@ Page(
     // ---------- кнопка «до наступної мітки» ----------
 
     makeJump() {
-      this.arrow = downArrow(JUMP_SIZE)
+      this.arrowDown = pickGlyph(['▼', '↓'], JUMP_SIZE)
+      this.arrowUp = pickGlyph(['▲', '↑'], JUMP_SIZE)
       try {
         const box = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
           x: Math.round((this.W - JUMP_W) / 2),
@@ -299,7 +311,17 @@ Page(
           text: ' ',
           text_size: JUMP_SIZE,
           color: COLOR.TEXT,
-          click_func: () => this.jumpNext()
+          click_func: () => {
+            // Після довгого натискання годинник може, відпускаючи, надіслати ще й звичайне —
+            // один такий клік протягом 1,2 с пропускаємо.
+            const skip = this.longAt && Date.now() - this.longAt < 1200
+            this.longAt = 0
+            if (!skip) this.jumpNext()
+          },
+          longpress_func: () => {
+            this.longAt = Date.now()
+            this.jumpPrev()
+          }
         })
       } catch (e) {
         this.jumpBtn = null
@@ -307,15 +329,31 @@ Page(
       this.updateJump()
     },
 
-    // Куди стрибати: найближча мітка нижче верху екрана, після останньої — кінець тексту.
+    clampTop(v) {
+      return Math.min(this.maxScroll, Math.max(0, v))
+    },
+
+    // Куди веде тап: найближча мітка нижче верху екрана; після останньої — кінець тексту;
+    // у кінці — на початок.
     nextTarget() {
       const top = this.currentTop()
       for (let i = 0; i < this.marks.length; i++) {
-        const t = Math.min(this.maxScroll, Math.max(0, this.marks[i].y - MARK_GAP))
-        if (t > top + 12) return { y: t, title: this.marks[i].title }
+        const t = this.clampTop(this.marks[i].y - MARK_GAP)
+        if (t > top + 12) return { y: t, title: this.marks[i].title, down: true }
       }
-      if (this.maxScroll - top > 12) return { y: this.maxScroll, title: null }
+      if (this.maxScroll - top > 12) return { y: this.maxScroll, title: 'Кінець', down: true, plain: true }
+      if (top > 12) return { y: 0, title: 'На початок', down: false, plain: true }
       return null
+    },
+
+    // Куди веде довге натискання: найближча мітка вище верху екрана, інакше — початок.
+    prevTarget() {
+      const top = this.currentTop()
+      for (let i = this.marks.length - 1; i >= 0; i--) {
+        const t = this.clampTop(this.marks[i].y - MARK_GAP)
+        if (t < top - 12) return t
+      }
+      return top > 12 ? 0 : null
     },
 
     jumpNext() {
@@ -326,7 +364,15 @@ Page(
       this.updateJump()
     },
 
-    // Підпис кнопки — назва мітки, куди вона перенесе. Далі стрибати нікуди — кнопки немає.
+    jumpPrev() {
+      if (this.destroyed || !this.vc) return
+      const t = this.prevTarget()
+      if (t === null) return
+      this.setTop(t)
+      this.updateJump()
+    },
+
+    // Підпис кнопки — куди вона перенесе. Текст уміщається на екрані — кнопки немає.
     updateJump() {
       if (!this.jumpBtn || this.destroyed) return
       const next = this.nextTarget()
@@ -338,77 +384,170 @@ Page(
         this.jumpShown = show
       }
       if (!next) return
-      const lead = this.arrow ? this.arrow + ' ' : ''
+      const arrow = next.down ? this.arrowDown : this.arrowUp
+      const lead = arrow ? arrow + ' ' : ''
       const room = JUMP_W - 40 - (lead ? JUMP_SIZE : 0)
-      const label = lead + (next.title !== null ? fitLine(next.title, JUMP_SIZE, room) : 'Кінець')
+      const label = lead + (next.plain ? next.title : fitLine(next.title, JUMP_SIZE, room))
       if (label === this.jumpLabel) return
       this.jumpLabel = label
       setProps(this.jumpBtn, { x: 0, y: 0, w: JUMP_W, h: JUMP_H, text: label })
     },
 
-    onScrollFrame(info) {
-      if (info && typeof info.yoffset === 'number' && isFinite(info.yoffset)) this.tracked = Math.abs(info.yoffset)
-    },
+    // ---------- позиція тексту ----------
+    // Задаємо через setProperty(MORE, { pos_y }), pos_y < 0 — текст прокручено вниз.
+    // Читаємо з vc.pos_y, якщо він живий (змінився сам, коли гортали пальцем, — збіг із
+    // заданим нічого не доводить), інакше з кадрів прокручування, інакше — куди стрибали
+    // востаннє. getProperty(MORE).pos_y не годиться: віддає останнє задане, а не поточне.
 
-    // Наскільки текст прокручено (px від верху).
-    currentTop() {
-      const v = this.readPos()
-      let top = this.lastTop
-      if (v !== null) {
-        if (Math.abs(v) > 60) this.sign = v < 0 ? -1 : 1
-        top = Math.abs(v)
-      } else if (this.tracked !== null) top = this.tracked
-      return Math.min(this.maxScroll, Math.max(0, top))
-    },
-
-    readPos() {
-      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null)
-      let v = null
+    getter() {
       try {
-        const p = this.vc.getProperty(hmUI.prop.MORE, {})
-        v = num(p && p.pos_y)
-      } catch (e) {}
-      if (v === null) {
-        try {
-          v = num(this.vc.pos_y)
-        } catch (e) {}
+        const v = this.vc.pos_y
+        return typeof v === 'number' && isFinite(v) ? v : null
+      } catch (e) {
+        return null
       }
-      return v
     },
 
-    writePos(v) {
-      const vc = this.vc
-      try {
-        vc.setProperty(hmUI.prop.MORE, { x: 0, y: STATUS_BAR_H, w: this.W, h: this.viewH, pos_y: v })
-      } catch (e) {}
-      const r = this.readPos()
-      if (r !== null && Math.abs(r - v) <= 1) return
-      try {
-        if (typeof vc.pos_y === 'number') vc.pos_y = v
-      } catch (e) {}
+    currentTop() {
+      let top = this.lastTop
+      const g = this.getterOk ? this.getter() : null
+      if (g !== null) top = Math.abs(g)
+      else if (this.frameTop !== null) top = this.frameTop
+      return this.clampTop(top)
     },
 
     setTop(top) {
-      this.writePos(this.sign * top)
-      if (top > 20) {
-        const r = this.readPos()
-        // Контейнер лишився вгорі — знак не той: пробуємо протилежний.
-        if (r !== null && Math.abs(r) < top / 2) {
-          this.sign = -this.sign
-          this.writePos(this.sign * top)
-        }
+      const v = -Math.round(top)
+      try {
+        this.vc.setProperty(hmUI.prop.MORE, { x: 0, y: STATUS_BAR_H, w: this.W, h: this.viewH, pos_y: v })
+      } catch (e) {
+        try {
+          if (typeof this.vc.pos_y === 'number') this.vc.pos_y = v
+        } catch (e2) {}
       }
-      this.lastTop = top
-      this.tracked = null
+      this.lastTop = Math.round(top)
+      this.frameTop = null
+      this.wroteValue = v
     },
 
-    // Коротке натискання нижньої кнопки — до наступної мітки. Верхню й «назад» не чіпаємо.
+    onScrollFrame(info) {
+      const v = info && info.yoffset
+      if (typeof v === 'number' && isFinite(v)) {
+        this.frameTop = Math.abs(v)
+        this.frames++
+      }
+      if (this.debugTimer) {
+        clearTimeout(this.debugTimer)
+        this.debugTimer = null
+      }
+    },
+
+    // Раз на POLL_MS: чи живий vc.pos_y і підпис кнопки — на випадок, якщо годинник
+    // не викликає scroll_complete_func.
+    startPoll() {
+      const tick = () => {
+        this.pollTimer = null
+        if (this.destroyed) return
+        const g = this.getter()
+        // Змінився, і не на те, що ми самі задали, — значить, показує живу позицію.
+        const changed = g !== null && this.prevGetter !== null && Math.abs(g - this.prevGetter) > 2
+        const ours = g !== null && this.wroteValue !== null && Math.abs(g - this.wroteValue) <= 2
+        if (changed && !ours) this.getterOk = true
+        this.prevGetter = g
+        this.wroteValue = null
+        this.updateJump()
+        if (this.debugBox) this.showDebug()
+        this.pollTimer = setTimeout(tick, POLL_MS)
+      }
+      this.prevGetter = this.getter()
+      this.pollTimer = setTimeout(tick, POLL_MS)
+    },
+
+    // ---------- діагностика ----------
+    // Утримати дату вгорі тексту ~1,5 с — рядок із тим, що віддає годинник про прокручування.
+
+    watchDebug(widget) {
+      if (!widget) return
+      try {
+        widget.addEventListener(hmUI.event.CLICK_DOWN, () => {
+          if (this.debugTimer) clearTimeout(this.debugTimer)
+          this.debugTimer = setTimeout(() => {
+            this.debugTimer = null
+            this.toggleDebug()
+          }, 1500)
+        })
+        widget.addEventListener(hmUI.event.CLICK_UP, () => {
+          if (this.debugTimer) {
+            clearTimeout(this.debugTimer)
+            this.debugTimer = null
+          }
+        })
+      } catch (e) {}
+    },
+
+    toggleDebug() {
+      if (this.debugBox) {
+        const on = !this.debugOn
+        this.debugOn = on
+        try {
+          this.debugBg.setProperty(hmUI.prop.VISIBLE, on)
+          this.debugText.setProperty(hmUI.prop.VISIBLE, on)
+        } catch (e) {}
+        if (on) this.showDebug()
+        return
+      }
+      try {
+        this.debugBox = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
+          x: 0,
+          y: STATUS_BAR_H,
+          w: this.W,
+          h: 34,
+          z_index: 2,
+          scroll_enable: 0,
+          modal: 0
+        })
+        this.debugBg = this.debugBox.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: 0, w: this.W, h: 34, radius: 0, color: COLOR.BG })
+        this.debugText = this.debugBox.createWidget(hmUI.widget.TEXT, {
+          x: 16,
+          y: 0,
+          w: this.W - 32,
+          h: 34,
+          text: ' ',
+          text_size: 18,
+          color: COLOR.WARN,
+          align_h: hmUI.align.CENTER_H,
+          align_v: hmUI.align.CENTER_V,
+          text_style: hmUI.text_style.NONE
+        })
+        this.debugOn = true
+        this.showDebug()
+      } catch (e) {
+        this.debugBox = null
+      }
+    },
+
+    showDebug() {
+      if (!this.debugBox || !this.debugOn) return
+      const n = (v) => (typeof v === 'number' && isFinite(v) ? String(Math.round(v)) : '-')
+      let m = null
+      try {
+        const p = this.vc.getProperty(hmUI.prop.MORE, {})
+        m = p ? p.pos_y : null
+      } catch (e) {}
+      const text =
+        'g' + n(this.getter()) + (this.getterOk ? '+' : '') + ' f' + this.frames + ':' + n(this.frameTop) + ' m' + n(m) + ' t' + n(this.currentTop()) + '/' + n(this.maxScroll)
+      setProps(this.debugText, { x: 16, y: 0, w: this.W - 32, h: 34, text })
+    },
+
+    // Нижня кнопка годинника: натиснути — наступна мітка, утримати — попередня.
+    // Верхню кнопку й «назад» не чіпаємо.
     watchKeys() {
       try {
         onKey({
           callback: (key, ev) => {
             if (key !== KEY_SHORTCUT && key !== KEY_DOWN) return false
             if (ev === KEY_EVENT_CLICK) this.jumpNext()
+            else if (ev === KEY_EVENT_LONG_PRESS) this.jumpPrev()
             return true
           }
         })
@@ -454,6 +593,8 @@ Page(
 
     onDestroy() {
       this.destroyed = true
+      if (this.pollTimer) clearTimeout(this.pollTimer)
+      if (this.debugTimer) clearTimeout(this.debugTimer)
       if (this.keys) {
         try {
           offKey()

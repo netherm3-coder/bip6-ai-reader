@@ -194,9 +194,8 @@ export function hasGlyph(ch, size) {
   return !(miss > 0 && Math.abs(miss - w) < 0.5)
 }
 
-// Стрілка вниз для кнопки «до наступної мітки»: ▼, якщо є в шрифті, інакше ↓, інакше нічого.
-export function downArrow(size) {
-  if (hasGlyph('▼', size)) return '▼'
-  if (hasGlyph('↓', size)) return '↓'
+// Перший символ зі списку, який є в шрифті годинника (для стрілок), інакше ''.
+export function pickGlyph(list, size) {
+  for (let i = 0; i < list.length; i++) if (hasGlyph(list[i], size)) return list[i]
   return ''
 }
