@@ -155,28 +155,34 @@ export function tappable(widgets, onTap, onPress) {
   })
 }
 
-// Текст, укорочений із «…», щоб уміститися в maxLines рядків.
-export function fitText(text, size, width, maxLines) {
-  const t = String(text || '')
-  const limit = Math.ceil(size * 1.3 * maxLines) + 2
-  if (textHeight(t, size, width) <= limit) return t
-  let lo = 1
-  let hi = t.length
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2)
-    if (textHeight(t.slice(0, mid).replace(/\s+$/, '') + '…', size, width) <= limit) lo = mid
-    else hi = mid - 1
-  }
-  return t.slice(0, lo).replace(/[\s,.;:–—-]+$/, '') + '…'
-}
-
 function rawWidth(text, size) {
   try {
-    const r = hmUI.getTextLayout(text, { text_size: size, text_width: 1000, wrapped: 0 })
+    const r = hmUI.getTextLayout(text, { text_size: size, text_width: 2000, wrapped: 0 })
     return r && r.width > 0 ? r.width : 0
   } catch (e) {
     return 0
   }
+}
+
+// Один рядок, укорочений із «…», щоб уміститися в width.
+export function fitLine(text, size, width) {
+  const t = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const full = rawWidth(t, size)
+  if (!(full > 0)) {
+    const max = Math.max(4, Math.floor(width / (size * 0.55)))
+    return t.length <= max ? t : t.slice(0, max - 1).replace(/\s+$/, '') + '…'
+  }
+  if (full <= width) return t
+  let lo = 0
+  let hi = t.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (rawWidth(t.slice(0, mid).replace(/\s+$/, '') + '…', size) <= width) lo = mid
+    else hi = mid - 1
+  }
+  return t.slice(0, lo).replace(/[\s,.;:–—-]+$/, '') + '…'
 }
 
 // Чи є символ у шрифті годинника: ширина як у свідомо відсутнього (U+0378) — немає.
@@ -188,9 +194,9 @@ export function hasGlyph(ch, size) {
   return !(miss > 0 && Math.abs(miss - w) < 0.5)
 }
 
-// Стрілки для кнопок «Назад»/«Далі»: ◀ ▶, якщо є в шрифті, інакше ‹ ›, інакше < >.
-export function arrows(size) {
-  if (hasGlyph('◀', size) && hasGlyph('▶', size)) return ['◀', '▶']
-  if (hasGlyph('‹', size) && hasGlyph('›', size)) return ['‹', '›']
-  return ['<', '>']
+// Стрілка вниз для кнопки «до наступної мітки»: ▼, якщо є в шрифті, інакше ↓, інакше нічого.
+export function downArrow(size) {
+  if (hasGlyph('▼', size)) return '▼'
+  if (hasGlyph('↓', size)) return '↓'
+  return ''
 }

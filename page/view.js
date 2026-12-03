@@ -1,16 +1,20 @@
-// Відкритий текст. Якщо в ньому 2+ розділи (рядки з «#») — спершу зміст:
-// «Продовжити» з останнього відкритого розділу і список розділів. Інакше —
-// суцільний текст, як раніше. Якщо тексту ще немає на годиннику — бере з телефона.
+// Повний текст відповіді. Якщо його ще немає на годиннику — бере з телефона.
+// Мітки — рядки з «#» на початку («#1 ТИПИ», «## Заголовок»), виділені кольором.
+// Якщо в тексті є мітки, унизу екрана висить кнопка «▼ <назва наступної мітки>»:
+// тап — і ця мітка вгорі екрана. Нижня фізична кнопка робить те саме.
+// Для цього текст лежить у прокручуваному VIEW_CONTAINER, а кнопка — у другому,
+// нерухомому, поверх нього. Текст без міток показується як раніше.
 
 import * as hmUI from '@zos/ui'
-import { back, replace, push } from '@zos/router'
+import { back, replace } from '@zos/router'
 import { getDeviceInfo } from '@zos/device'
+import { onKey, offKey, KEY_SHORTCUT, KEY_DOWN, KEY_EVENT_CLICK } from '@zos/interaction'
 import { BasePage } from '@zeppos/zml/base-page'
-import { loadIndex, readText, writeText, markSeen, getLastSection } from '../utils/cache'
-import { parseSections, isHeading, headingTitle, preview, plural } from '../utils/sections'
+import { loadIndex, readText, writeText, markSeen } from '../utils/cache'
+import { splitMarks } from '../utils/marks'
 import { formatStamp } from '../utils/time'
 import { COLOR, STATUS_BAR_H, MAX_SHOWN } from '../utils/constants'
-import { statusBar, parseParams, textHeight, splitChunks, setProps, removeWidget, markStarted, tappable, fitText } from '../utils/ui'
+import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted, fitLine, downArrow } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { errorMessage, bleCode } from '../utils/messages'
 
@@ -18,10 +22,30 @@ const PAD_X = 22
 const TITLE_SIZE = 30
 const BODY_SIZE = 26
 const CHUNK = 500
-// Зміст
-const ROW_X = 16
-const ROW_TITLE = 26
-const ROW_GAP = 10
+// Мітки
+const MARK_SIZE = 26
+const MARK_GAP = 10 // відступ над міткою в тексті й над нею вгорі екрана після стрибка
+// Кнопка «до наступної мітки»
+const JUMP_W = 250
+const JUMP_H = 56
+const JUMP_BOTTOM = 12
+const JUMP_SIZE = 22
+
+// Перший рядок дублює назву відповіді (її взято з нього) — не повторюємо.
+function dropTitle(blocks, title) {
+  const first = blocks[0]
+  if (!first || !title) return
+  if (first.mark !== undefined) {
+    if (first.mark === title) blocks.shift()
+    return
+  }
+  const nl = first.text.indexOf('\n')
+  const line = (nl < 0 ? first.text : first.text.slice(0, nl)).trim()
+  if (line !== title) return
+  const rest = nl < 0 ? '' : first.text.slice(nl + 1).replace(/^\s*\n/, '')
+  if (rest.trim()) first.text = rest
+  else blocks.shift()
+}
 
 Page(
   BasePage({
@@ -32,26 +56,33 @@ Page(
       markStarted()
       this.id = String(p.id || '')
       this.destroyed = false
-      this.navigating = false
-      this.tocWidgets = []
       this.idx = loadIndex()
       this.item = this.idx.items.find((i) => i.id === this.id) || null
+      this.vc = null
+      this.marks = []
+      // pos_y < 0, коли текст прокручено вниз (як у scrollTo). Перевіряється на ходу.
+      this.sign = -1
+      this.lastTop = 0
+      this.tracked = null
+      this.jumpBtn = null
+      this.jumpShown = true
+      this.jumpLabel = ''
+      this.keys = false
     },
 
     build() {
-      const { width: W } = getDeviceInfo()
+      const { width: W, height: H } = getDeviceInfo()
       this.W = W
+      this.H = H
       statusBar(true)
       holdScreen()
       wakeRelaunch(false)
-
       const textW = W - PAD_X * 2
-      let y = STATUS_BAR_H + 6
 
       if (!this.item) {
         hmUI.createWidget(hmUI.widget.TEXT, {
           x: 30,
-          y: y + 40,
+          y: STATUS_BAR_H + 46,
           w: W - 60,
           h: 80,
           text: 'Відповідь не знайдено',
@@ -61,12 +92,47 @@ Page(
           align_v: hmUI.align.CENTER_V,
           text_style: hmUI.text_style.WRAP
         })
-        this.backButton(y + 150, W)
+        this.backButton(STATUS_BAR_H + 156, W)
         return
       }
 
       const item = this.item
-      hmUI.createWidget(hmUI.widget.TEXT, {
+      const title = item.title || 'Без назви'
+      const text = readText(item.id)
+      let blocks = []
+      let cut = false
+      if (text !== null) {
+        let body = text
+        if (body.length > MAX_SHOWN) {
+          body = body.slice(0, MAX_SHOWN).replace(/\s+\S*$/, '')
+          cut = true
+        }
+        blocks = splitMarks(body)
+        dropTitle(blocks, title)
+      }
+
+      // Є мітки — текст у прокручуваному контейнері під рядком стану.
+      if (blocks.some((b) => b.mark !== undefined)) {
+        this.viewH = H - STATUS_BAR_H
+        try {
+          this.vc = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
+            x: 0,
+            y: STATUS_BAR_H,
+            w: W,
+            h: this.viewH,
+            scroll_enable: 1,
+            bounce: 0,
+            scroll_frame_func: (info) => this.onScrollFrame(info),
+            scroll_complete_func: () => this.updateJump()
+          })
+        } catch (e) {
+          this.vc = null
+        }
+        if (!this.vc || typeof this.vc.createWidget !== 'function') this.vc = null
+      }
+
+      let y = (this.vc ? 0 : STATUS_BAR_H) + 6
+      this.add(hmUI.widget.TEXT, {
         x: PAD_X,
         y,
         w: textW,
@@ -80,9 +146,8 @@ Page(
       })
       y += 34
 
-      const title = item.title || 'Без назви'
       const titleH = textHeight(title, TITLE_SIZE, textW) + 6
-      hmUI.createWidget(hmUI.widget.TEXT, {
+      this.add(hmUI.widget.TEXT, {
         x: PAD_X,
         y,
         w: textW,
@@ -95,10 +160,9 @@ Page(
         text_style: hmUI.text_style.WRAP
       })
       y += titleH + 8
-      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: PAD_X, y, w: textW, h: 2, radius: 1, color: COLOR.LINE })
+      this.add(hmUI.widget.FILL_RECT, { x: PAD_X, y, w: textW, h: 2, radius: 1, color: COLOR.LINE })
       y += 14
 
-      const text = readText(item.id)
       if (text === null) {
         this.loadingY = y
         this.loadingWidget = hmUI.createWidget(hmUI.widget.TEXT, {
@@ -118,56 +182,50 @@ Page(
       }
 
       markSeen(this.idx, item.id)
-      this.sections = parseSections(text)
-      if (this.sections.length >= 2) {
-        this.tocTop = y
-        this.lastShown = getLastSection(item.id)
-        this.renderToc()
-        return
-      }
-      this.renderPlain(text, title, y)
-    },
-
-    // ---------- суцільний текст (без розділів) ----------
-
-    renderPlain(text, title, y) {
-      const W = this.W
-      const textW = W - PAD_X * 2
-      // Заголовок узято з першого рядка — не повторюємо його в тексті.
-      let body = text
-      const firstNl = body.indexOf('\n')
-      let firstLine = (firstNl < 0 ? body : body.slice(0, firstNl)).trim()
-      if (isHeading(firstLine)) firstLine = headingTitle(firstLine)
-      if (title && firstLine === title) body = firstNl < 0 ? '' : body.slice(firstNl + 1).replace(/^\s*\n/, '')
-      let cut = false
-      if (body.length > MAX_SHOWN) {
-        body = body.slice(0, MAX_SHOWN).replace(/\s+\S*$/, '')
-        cut = true
-      }
-      const chunks = splitChunks(body, CHUNK)
-      if (!chunks.length && !title) chunks.push('(порожньо)')
-      chunks.forEach((chunk) => {
-        const t = chunk === '' ? ' ' : chunk
-        const h = textHeight(t, BODY_SIZE, textW) + 4
-        hmUI.createWidget(hmUI.widget.TEXT, {
-          x: PAD_X,
-          y,
-          w: textW,
-          h,
-          text: t,
-          text_size: BODY_SIZE,
-          color: COLOR.TEXT_SOFT,
-          align_h: hmUI.align.LEFT,
-          align_v: hmUI.align.TOP,
-          text_style: hmUI.text_style.WRAP
+      blocks.forEach((b, i) => {
+        if (b.mark !== undefined) {
+          if (i > 0) y += MARK_GAP
+          const t = b.mark || '#'
+          const h = textHeight(t, MARK_SIZE, textW) + 4
+          this.marks.push({ y, title: t })
+          this.add(hmUI.widget.TEXT, {
+            x: PAD_X,
+            y,
+            w: textW,
+            h,
+            text: t,
+            text_size: MARK_SIZE,
+            color: COLOR.HEADING,
+            align_h: hmUI.align.LEFT,
+            align_v: hmUI.align.TOP,
+            text_style: hmUI.text_style.WRAP
+          })
+          y += h + 2
+          return
+        }
+        splitChunks(b.text, CHUNK).forEach((chunk) => {
+          const t = chunk === '' ? ' ' : chunk
+          const h = textHeight(t, BODY_SIZE, textW) + 4
+          this.add(hmUI.widget.TEXT, {
+            x: PAD_X,
+            y,
+            w: textW,
+            h,
+            text: t,
+            text_size: BODY_SIZE,
+            color: COLOR.TEXT_SOFT,
+            align_h: hmUI.align.LEFT,
+            align_v: hmUI.align.TOP,
+            text_style: hmUI.text_style.WRAP
+          })
+          y += h
         })
-        y += h
       })
       if (cut) {
         y += 10
         const note = '… Показано ' + MAX_SHOWN + ' з ' + text.length + ' символів. Повністю — на телефоні.'
         const h = textHeight(note, 20, textW) + 4
-        hmUI.createWidget(hmUI.widget.TEXT, {
+        this.add(hmUI.widget.TEXT, {
           x: PAD_X,
           y,
           w: textW,
@@ -183,168 +241,24 @@ Page(
       }
       y += 24
       y = this.backButton(y, W)
-      hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG })
-    },
-
-    // ---------- зміст ----------
-
-    renderToc() {
-      this.tocWidgets.forEach(removeWidget)
-      this.tocWidgets = []
-      const keep = (w) => {
-        this.tocWidgets.push(w)
-        return w
+      if (!this.vc) {
+        hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG })
+        return
       }
-      const W = this.W
-      const secs = this.sections
-      const auto = !!secs[0].auto
-      const x = ROW_X
-      const w = W - ROW_X * 2
-      let y = this.tocTop
-
-      const count = secs.length + ' ' + (auto ? plural(secs.length, ['сторінка', 'сторінки', 'сторінок']) : plural(secs.length, ['розділ', 'розділи', 'розділів']))
-      keep(
-        hmUI.createWidget(hmUI.widget.TEXT, {
-          x: PAD_X,
-          y,
-          w: W - PAD_X * 2,
-          h: 30,
-          text: 'Зміст · ' + count,
-          text_size: 20,
-          color: COLOR.TEXT_DIM,
-          align_h: hmUI.align.LEFT,
-          align_v: hmUI.align.CENTER_V,
-          text_style: hmUI.text_style.ELLIPSIS
-        })
-      )
-      y += 38
-
-      // «Продовжити» — з розділу, відкритого востаннє.
-      const last = this.lastShown
-      if (last !== null && last < secs.length) {
-        const h = 92
-        const cy = y
-        const bg = keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x, y, w, h, radius: 20, color: COLOR.ACCENT }))
-        const label = keep(
-          hmUI.createWidget(hmUI.widget.TEXT, {
-            x: x + 22,
-            y: y + 10,
-            w: w - 44,
-            h: 30,
-            text: 'Продовжити',
-            text_size: 20,
-            color: COLOR.TEXT,
-            align_h: hmUI.align.LEFT,
-            align_v: hmUI.align.CENTER_V,
-            text_style: hmUI.text_style.ELLIPSIS
-          })
-        )
-        const name = keep(
-          hmUI.createWidget(hmUI.widget.TEXT, {
-            x: x + 22,
-            y: y + 42,
-            w: w - 44,
-            h: 38,
-            text: secs[last].title,
-            text_size: ROW_TITLE,
-            color: COLOR.TEXT,
-            align_h: hmUI.align.LEFT,
-            align_v: hmUI.align.CENTER_V,
-            text_style: hmUI.text_style.ELLIPSIS
-          })
-        )
-        tappable(
-          [bg, label, name],
-          () => this.openSection(last),
-          (on) => setProps(bg, { x, y: cy, w, h, radius: 20, color: on ? COLOR.ACCENT_PRESS : COLOR.ACCENT })
-        )
-        y += h + ROW_GAP + 6
-      }
-
-      secs.forEach((s, i) => {
-        y = this.tocRow(s, i, y, auto, keep) + ROW_GAP
-      })
-
-      y += 14
-      keep(this.backButtonWidget(y, W))
-      y += 60
-      keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG }))
+      // Унизу місце під кнопку, щоб «До списку» не ховалася за нею.
+      y += JUMP_H + JUMP_BOTTOM + 20
+      this.add(hmUI.widget.FILL_RECT, { x: 0, y, w: W, h: 2, radius: 0, color: COLOR.BG })
+      this.maxScroll = Math.max(0, y + 2 - this.viewH)
+      this.makeJump()
+      this.watchKeys()
     },
 
-    // Рядок змісту: назва в один-два рядки; для «Сторінка N» — ще перші слова.
-    tocRow(s, i, y, auto, keep) {
-      const x = ROW_X
-      const w = this.W - ROW_X * 2
-      const textX = x + 28
-      const textW = w - 44
-      const title = fitText(s.title, ROW_TITLE, textW, 2)
-      const titleH = Math.max(38, textHeight(title, ROW_TITLE, textW) + 4)
-      const hint = auto ? preview(s.body, 60) : ''
-      const h = 16 + titleH + (hint ? 28 : 0) + 14
-      const bg = keep(hmUI.createWidget(hmUI.widget.FILL_RECT, { x, y, w, h, radius: 20, color: COLOR.CARD }))
-      const current = this.lastShown === i
-      const bar = keep(
-        hmUI.createWidget(hmUI.widget.FILL_RECT, {
-          x: x + 10,
-          y: y + 18,
-          w: 6,
-          h: h - 36,
-          radius: 3,
-          color: current ? COLOR.ACCENT : COLOR.LINE
-        })
-      )
-      const name = keep(
-        hmUI.createWidget(hmUI.widget.TEXT, {
-          x: textX,
-          y: y + 14,
-          w: textW,
-          h: titleH,
-          text: title,
-          text_size: ROW_TITLE,
-          color: COLOR.TEXT,
-          align_h: hmUI.align.LEFT,
-          align_v: hmUI.align.CENTER_V,
-          text_style: hmUI.text_style.WRAP
-        })
-      )
-      const widgets = [bg, bar, name]
-      if (hint) {
-        widgets.push(
-          keep(
-            hmUI.createWidget(hmUI.widget.TEXT, {
-              x: textX,
-              y: y + 14 + titleH,
-              w: textW,
-              h: 28,
-              text: hint,
-              text_size: 20,
-              color: COLOR.TEXT_DIM,
-              align_h: hmUI.align.LEFT,
-              align_v: hmUI.align.CENTER_V,
-              text_style: hmUI.text_style.ELLIPSIS
-            })
-          )
-        )
-      }
-      tappable(
-        widgets,
-        () => this.openSection(i),
-        (on) => setProps(bg, { x, y, w, h, radius: 20, color: on ? COLOR.CARD_PRESS : COLOR.CARD })
-      )
-      return y + h
+    add(type, props) {
+      return this.vc ? this.vc.createWidget(type, props) : hmUI.createWidget(type, props)
     },
 
-    openSection(n) {
-      if (this.navigating || this.destroyed) return
-      this.navigating = true
-      push({ url: 'page/section', params: JSON.stringify({ id: this.id, n }) })
-      setTimeout(() => {
-        this.navigating = false
-      }, 600)
-    },
-
-    backButtonWidget(y, W) {
-      return hmUI.createWidget(hmUI.widget.BUTTON, {
+    backButton(y, W) {
+      this.add(hmUI.widget.BUTTON, {
         x: 60,
         y,
         w: W - 120,
@@ -357,12 +271,154 @@ Page(
         color: COLOR.TEXT,
         click_func: () => back()
       })
-    },
-
-    backButton(y, W) {
-      this.backButtonWidget(y, W)
       return y + 60
     },
+
+    // ---------- кнопка «до наступної мітки» ----------
+
+    makeJump() {
+      this.arrow = downArrow(JUMP_SIZE)
+      try {
+        const box = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
+          x: Math.round((this.W - JUMP_W) / 2),
+          y: this.H - JUMP_H - JUMP_BOTTOM,
+          w: JUMP_W,
+          h: JUMP_H,
+          z_index: 1,
+          scroll_enable: 0,
+          modal: 0
+        })
+        this.jumpBtn = box.createWidget(hmUI.widget.BUTTON, {
+          x: 0,
+          y: 0,
+          w: JUMP_W,
+          h: JUMP_H,
+          radius: JUMP_H / 2,
+          normal_color: COLOR.ACCENT,
+          press_color: COLOR.ACCENT_PRESS,
+          text: ' ',
+          text_size: JUMP_SIZE,
+          color: COLOR.TEXT,
+          click_func: () => this.jumpNext()
+        })
+      } catch (e) {
+        this.jumpBtn = null
+      }
+      this.updateJump()
+    },
+
+    // Куди стрибати: найближча мітка нижче верху екрана, після останньої — кінець тексту.
+    nextTarget() {
+      const top = this.currentTop()
+      for (let i = 0; i < this.marks.length; i++) {
+        const t = Math.min(this.maxScroll, Math.max(0, this.marks[i].y - MARK_GAP))
+        if (t > top + 12) return { y: t, title: this.marks[i].title }
+      }
+      if (this.maxScroll - top > 12) return { y: this.maxScroll, title: null }
+      return null
+    },
+
+    jumpNext() {
+      if (this.destroyed || !this.vc) return
+      const next = this.nextTarget()
+      if (!next) return
+      this.setTop(next.y)
+      this.updateJump()
+    },
+
+    // Підпис кнопки — назва мітки, куди вона перенесе. Далі стрибати нікуди — кнопки немає.
+    updateJump() {
+      if (!this.jumpBtn || this.destroyed) return
+      const next = this.nextTarget()
+      const show = !!next
+      if (show !== this.jumpShown) {
+        try {
+          this.jumpBtn.setProperty(hmUI.prop.VISIBLE, show)
+        } catch (e) {}
+        this.jumpShown = show
+      }
+      if (!next) return
+      const lead = this.arrow ? this.arrow + ' ' : ''
+      const room = JUMP_W - 40 - (lead ? JUMP_SIZE : 0)
+      const label = lead + (next.title !== null ? fitLine(next.title, JUMP_SIZE, room) : 'Кінець')
+      if (label === this.jumpLabel) return
+      this.jumpLabel = label
+      setProps(this.jumpBtn, { x: 0, y: 0, w: JUMP_W, h: JUMP_H, text: label })
+    },
+
+    onScrollFrame(info) {
+      if (info && typeof info.yoffset === 'number' && isFinite(info.yoffset)) this.tracked = Math.abs(info.yoffset)
+    },
+
+    // Наскільки текст прокручено (px від верху).
+    currentTop() {
+      const v = this.readPos()
+      let top = this.lastTop
+      if (v !== null) {
+        if (Math.abs(v) > 60) this.sign = v < 0 ? -1 : 1
+        top = Math.abs(v)
+      } else if (this.tracked !== null) top = this.tracked
+      return Math.min(this.maxScroll, Math.max(0, top))
+    },
+
+    readPos() {
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null)
+      let v = null
+      try {
+        const p = this.vc.getProperty(hmUI.prop.MORE, {})
+        v = num(p && p.pos_y)
+      } catch (e) {}
+      if (v === null) {
+        try {
+          v = num(this.vc.pos_y)
+        } catch (e) {}
+      }
+      return v
+    },
+
+    writePos(v) {
+      const vc = this.vc
+      try {
+        vc.setProperty(hmUI.prop.MORE, { x: 0, y: STATUS_BAR_H, w: this.W, h: this.viewH, pos_y: v })
+      } catch (e) {}
+      const r = this.readPos()
+      if (r !== null && Math.abs(r - v) <= 1) return
+      try {
+        if (typeof vc.pos_y === 'number') vc.pos_y = v
+      } catch (e) {}
+    },
+
+    setTop(top) {
+      this.writePos(this.sign * top)
+      if (top > 20) {
+        const r = this.readPos()
+        // Контейнер лишився вгорі — знак не той: пробуємо протилежний.
+        if (r !== null && Math.abs(r) < top / 2) {
+          this.sign = -this.sign
+          this.writePos(this.sign * top)
+        }
+      }
+      this.lastTop = top
+      this.tracked = null
+    },
+
+    // Коротке натискання нижньої кнопки — до наступної мітки. Верхню й «назад» не чіпаємо.
+    watchKeys() {
+      try {
+        onKey({
+          callback: (key, ev) => {
+            if (key !== KEY_SHORTCUT && key !== KEY_DOWN) return false
+            if (ev === KEY_EVENT_CLICK) this.jumpNext()
+            return true
+          }
+        })
+        this.keys = true
+      } catch (e) {
+        this.keys = false
+      }
+    },
+
+    // ---------- завантаження з телефона ----------
 
     showLoadError(message) {
       setProps(this.loadingWidget, {
@@ -394,17 +450,15 @@ Page(
 
     onResume() {
       refreshScreen()
-      // Повернулися з розділу: оновити «Продовжити» й позначку поточного розділу.
-      if (this.destroyed || !this.sections || this.sections.length < 2) return
-      const last = getLastSection(this.id)
-      if (last !== this.lastShown) {
-        this.lastShown = last
-        this.renderToc()
-      }
     },
 
     onDestroy() {
       this.destroyed = true
+      if (this.keys) {
+        try {
+          offKey()
+        } catch (e) {}
+      }
       releaseScreen()
     }
   })
