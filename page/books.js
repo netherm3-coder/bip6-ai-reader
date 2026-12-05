@@ -12,6 +12,7 @@ import { BasePage } from '@zeppos/zml/base-page'
 import { loadLib, loadPos, getPos, percent, available, complete, readable, restoreBook, loadCfg, setSection } from '../utils/books'
 import { startSync, stopSync, syncInfo, relist } from '../utils/booksync'
 import { COLOR, STATUS_BAR_H } from '../utils/constants'
+import { applyDim } from '../utils/dim'
 import { statusBar, setProps, removeWidget, tappable, markStarted, parseParams, globalData } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { errorMessage } from '../utils/messages'
@@ -36,6 +37,8 @@ Page(
     state: {},
 
     onInit(params) {
+
+      applyDim()
       const p = parseParams(params)
       this.destroyed = false
       markStarted()

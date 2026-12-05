@@ -1,9 +1,12 @@
 import * as hmUI from '@zos/ui'
+import { isDimmed } from './dim'
 import { getScrollTop } from '@zos/page'
 
+// Рядок стану з назвою й часом малює система, притемнити його не можна — при
+// затемненні (utils/dim.js) він ховається.
 export function statusBar(visible) {
   try {
-    if (typeof hmUI.setStatusBarVisible === 'function') hmUI.setStatusBarVisible(visible)
+    if (typeof hmUI.setStatusBarVisible === 'function') hmUI.setStatusBarVisible(!!visible && !isDimmed())
   } catch (e) {}
 }
 
@@ -198,4 +201,11 @@ export function hasGlyph(ch, size) {
 export function pickGlyph(list, size) {
   for (let i = 0; i < list.length; i++) if (hasGlyph(list[i], size)) return list[i]
   return ''
+}
+
+// Підпис кнопки яскравості: сонце, якщо воно є в шрифті годинника, інакше «Яскр».
+export function dimLabel(size, width) {
+  const sun = pickGlyph(['☀', '☼'], size)
+  if (sun) return sun
+  return fitLine('Яскр', size, width) === 'Яскр' ? 'Яскр' : 'Я'
 }

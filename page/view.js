@@ -1,13 +1,15 @@
 // Повний текст відповіді. Якщо його ще немає на годиннику — бере з телефона.
 // Мітки — рядки з «#» на початку («#1 ТИПИ», «## Заголовок»), виділені кольором.
-// Якщо в тексті є мітки, унизу екрана висить кнопка «▼ <назва наступної мітки>»:
-// тап — і ця мітка вгорі екрана, утримати — попередня мітка. Після останньої — «Кінець»,
-// у кінці — «▲ На початок». Нижня фізична кнопка робить те саме (натиснути / утримати).
+// Якщо в тексті є мітки, унизу екрана — прозора кнопка, видно лише сіру стрілку «▼»:
+// тап — наступна мітка вгорі екрана (після останньої — кінець тексту), утримати —
+// попередня; у кінці стрілка «▲» веде на початок. Нижня фізична кнопка робить те саме.
 // Для цього текст лежить у прокручуваному VIEW_CONTAINER, а кнопка — у другому,
 // нерухомому, поверх нього. Текст без міток показується як раніше.
+// Унизу тексту — «Яскравість» (затемнення, page/dim): повернешся на те саме місце.
 
 import * as hmUI from '@zos/ui'
-import { back, replace } from '@zos/router'
+import { back, push, replace } from '@zos/router'
+import { getScrollTop, scrollTo } from '@zos/page'
 import { getDeviceInfo } from '@zos/device'
 import { onKey, offKey, KEY_SHORTCUT, KEY_DOWN, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction'
 import { BasePage } from '@zeppos/zml/base-page'
@@ -15,7 +17,8 @@ import { loadIndex, readText, writeText, markSeen } from '../utils/cache'
 import { splitMarks } from '../utils/marks'
 import { formatStamp } from '../utils/time'
 import { COLOR, STATUS_BAR_H, MAX_SHOWN } from '../utils/constants'
-import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted, fitLine, pickGlyph } from '../utils/ui'
+import { applyDim, dimPercent } from '../utils/dim'
+import { statusBar, parseParams, textHeight, splitChunks, setProps, markStarted, pickGlyph, globalData } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { errorMessage, bleCode } from '../utils/messages'
 
@@ -26,11 +29,13 @@ const CHUNK = 500
 // Мітки
 const MARK_SIZE = 26
 const MARK_GAP = 10 // відступ над міткою в тексті й над нею вгорі екрана після стрибка
-// Кнопка «до наступної мітки»
-const JUMP_W = 250
+// Кнопка «до наступної мітки»: прозора (картинки jump.png / jump_p.png), лише стрілка.
+const JUMP_W = 120
 const JUMP_H = 56
 const JUMP_BOTTOM = 12
-const JUMP_SIZE = 22
+const JUMP_SIZE = 30
+const JUMP_SRC = 'jump.png'
+const JUMP_PRESS_SRC = 'jump_p.png'
 // Як часто перевіряти, куди прокручено текст (оновлює підпис кнопки після ручного прокручування).
 const POLL_MS = 400
 
@@ -55,6 +60,8 @@ Page(
     state: {},
 
     onInit(params) {
+
+      applyDim()
       const p = parseParams(params)
       markStarted()
       this.id = String(p.id || '')
@@ -77,6 +84,7 @@ Page(
       this.keys = false
       this.debugBox = null
       this.debugTimer = null
+      this.leaving = false
     },
 
     build() {
@@ -249,9 +257,11 @@ Page(
         y += h
       }
       y += 24
+      y = this.dimButton(y, W) + 12
       y = this.backButton(y, W)
       if (!this.vc) {
         hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG })
+        this.restoreScroll()
         return
       }
       // Унизу місце під кнопку, щоб «До списку» не ховалася за нею.
@@ -262,10 +272,66 @@ Page(
       this.watchKeys()
       this.watchDebug(stamp)
       this.startPoll()
+      this.restoreScroll()
     },
 
     add(type, props) {
       return this.vc ? this.vc.createWidget(type, props) : hmUI.createWidget(type, props)
+    },
+
+    dimButton(y, W) {
+      this.add(hmUI.widget.BUTTON, {
+        x: 60,
+        y,
+        w: W - 120,
+        h: 60,
+        radius: 30,
+        normal_color: COLOR.NEUTRAL,
+        press_color: COLOR.NEUTRAL_PRESS,
+        text: 'Яскравість · ' + dimPercent() + '%',
+        text_size: 24,
+        color: COLOR.TEXT,
+        click_func: () => this.openDim()
+      })
+      return y + 60
+    },
+
+    // Затемнення; потім ця сторінка перемалюється з новими кольорами на тому самому місці.
+    openDim() {
+      if (this.leaving) return
+      this.leaving = true
+      setTimeout(() => {
+        this.leaving = false
+      }, 1500)
+      let top = 0
+      if (this.vc) top = this.currentTop()
+      else {
+        try {
+          top = Math.abs(getScrollTop() || 0)
+        } catch (e) {}
+      }
+      globalData().viewRestore = { id: this.id, top }
+      push({ url: 'page/dim' })
+    },
+
+    restoreScroll() {
+      const g = globalData()
+      const r = g.viewRestore
+      if (!r || r.id !== this.id) return
+      g.viewRestore = null
+      const top = Math.max(0, Math.round(Number(r.top) || 0))
+      if (!top) return
+      setTimeout(() => {
+        if (this.destroyed) return
+        if (this.vc) {
+          this.setTop(this.clampTop(top))
+          this.updateJump()
+        } else {
+          try {
+            scrollTo({ y: -top })
+          } catch (e) {}
+        }
+      }, 50)
     },
 
     backButton(y, W) {
@@ -288,8 +354,8 @@ Page(
     // ---------- кнопка «до наступної мітки» ----------
 
     makeJump() {
-      this.arrowDown = pickGlyph(['▼', '↓'], JUMP_SIZE)
-      this.arrowUp = pickGlyph(['▲', '↑'], JUMP_SIZE)
+      this.arrowDown = pickGlyph(['▼', '↓'], JUMP_SIZE) || 'Далі'
+      this.arrowUp = pickGlyph(['▲', '↑'], JUMP_SIZE) || 'Вгору'
       try {
         const box = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
           x: Math.round((this.W - JUMP_W) / 2),
@@ -305,12 +371,11 @@ Page(
           y: 0,
           w: JUMP_W,
           h: JUMP_H,
-          radius: JUMP_H / 2,
-          normal_color: COLOR.ACCENT,
-          press_color: COLOR.ACCENT_PRESS,
+          normal_src: JUMP_SRC,
+          press_src: JUMP_PRESS_SRC,
           text: ' ',
           text_size: JUMP_SIZE,
-          color: COLOR.TEXT,
+          color: COLOR.TEXT_DIM,
           click_func: () => {
             // Після довгого натискання годинник може, відпускаючи, надіслати ще й звичайне —
             // один такий клік протягом 1,2 с пропускаємо.
@@ -372,7 +437,7 @@ Page(
       this.updateJump()
     },
 
-    // Підпис кнопки — куди вона перенесе. Текст уміщається на екрані — кнопки немає.
+    // Стрілка: ▼ — униз (до мітки чи кінця), ▲ — на початок. Текст уміщається на екрані — кнопки немає.
     updateJump() {
       if (!this.jumpBtn || this.destroyed) return
       const next = this.nextTarget()
@@ -384,13 +449,10 @@ Page(
         this.jumpShown = show
       }
       if (!next) return
-      const arrow = next.down ? this.arrowDown : this.arrowUp
-      const lead = arrow ? arrow + ' ' : ''
-      const room = JUMP_W - 40 - (lead ? JUMP_SIZE : 0)
-      const label = lead + (next.plain ? next.title : fitLine(next.title, JUMP_SIZE, room))
+      const label = next.down ? this.arrowDown : this.arrowUp
       if (label === this.jumpLabel) return
       this.jumpLabel = label
-      setProps(this.jumpBtn, { x: 0, y: 0, w: JUMP_W, h: JUMP_H, text: label })
+      setProps(this.jumpBtn, { x: 0, y: 0, w: JUMP_W, h: JUMP_H, normal_src: JUMP_SRC, press_src: JUMP_PRESS_SRC, text: label })
     },
 
     // ---------- позиція тексту ----------

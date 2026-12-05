@@ -11,7 +11,8 @@ import { BasePage } from '@zeppos/zml/base-page'
 import { loadIndex, syncItems, hasText, writeText } from '../utils/cache'
 import { formatStamp } from '../utils/time'
 import { COLOR, STATUS_BAR_H, PREFETCH } from '../utils/constants'
-import { statusBar, setProps, removeWidget, globalData, markStarted } from '../utils/ui'
+import { applyDim } from '../utils/dim'
+import { statusBar, setProps, removeWidget, globalData, markStarted, dimLabel } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 import { lastReadable, loadCfg, setSection } from '../utils/books'
 import { startSync, stopSync, syncInfo, phoneConnected } from '../utils/booksync'
@@ -35,6 +36,8 @@ Page(
     state: {},
 
     onInit() {
+
+      applyDim()
       this.destroyed = false
       this.loading = false
       this.navigating = false
@@ -54,35 +57,52 @@ Page(
       wakeRelaunch(false)
 
       let y = STATUS_BAR_H + 6
-      const half = Math.floor((W - 48 - 10) / 2)
+      // [Оновити] [Книги] [☀] — остання вузька: яскравість (page/dim).
+      const DIM_W = 80
+      const third = Math.floor((W - 48 - 20 - DIM_W) / 2)
       hmUI.createWidget(hmUI.widget.BUTTON, {
         x: 24,
         y,
-        w: half,
+        w: third,
         h: 58,
         radius: 29,
         normal_color: COLOR.NEUTRAL,
         press_color: COLOR.NEUTRAL_PRESS,
         text: 'Оновити',
-        text_size: 26,
+        text_size: 24,
         color: COLOR.TEXT,
         click_func: () => this.refresh()
       })
-      this.booksBtnX = 24 + half + 10
+      this.booksBtnX = 24 + third + 10
       this.booksBtnY = y
-      this.booksBtnW = half
+      this.booksBtnW = third
       this.booksBtn = hmUI.createWidget(hmUI.widget.BUTTON, {
         x: this.booksBtnX,
         y,
-        w: half,
+        w: third,
         h: 58,
         radius: 29,
         normal_color: COLOR.NEUTRAL,
         press_color: COLOR.NEUTRAL_PRESS,
         text: 'Книги',
-        text_size: 26,
+        text_size: 24,
         color: COLOR.TEXT,
         click_func: () => this.go('page/books')
+      })
+      const dimX = 24 + (third + 10) * 2
+      const dimW = W - 24 - dimX // = DIM_W
+      hmUI.createWidget(hmUI.widget.BUTTON, {
+        x: dimX,
+        y,
+        w: dimW,
+        h: 58,
+        radius: 29,
+        normal_color: COLOR.NEUTRAL,
+        press_color: COLOR.NEUTRAL_PRESS,
+        text: dimLabel(24, dimW - 12),
+        text_size: 24,
+        color: COLOR.TEXT,
+        click_func: () => this.go('page/dim')
       })
       y += 58 + 8
       this.statusY = y
@@ -131,10 +151,10 @@ Page(
     // Підпис кнопки «Книги»: скільки скачано нової книги.
     onBookSync(st) {
       if (this.destroyed) return
-      const text = st.phase === 'loading' && st.parts ? 'Книги · ' + Math.floor((st.have / st.parts) * 100) + '%' : 'Книги'
+      const text = st.phase === 'loading' && st.parts ? 'Книги ' + Math.floor((st.have / st.parts) * 100) + '%' : 'Книги'
       if (text === this.booksText) return
       this.booksText = text
-      setProps(this.booksBtn, { x: this.booksBtnX, y: this.booksBtnY, w: this.booksBtnW, h: 58, text, text_size: text === 'Книги' ? 26 : 22 })
+      setProps(this.booksBtn, { x: this.booksBtnX, y: this.booksBtnY, w: this.booksBtnW, h: 58, text, text_size: text === 'Книги' ? 24 : 20 })
     },
 
     startBooks() {

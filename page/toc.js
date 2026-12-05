@@ -6,6 +6,7 @@ import { getDeviceInfo } from '@zos/device'
 import { loadLib, findBook, readMeta, loadPos, getPos, setPos, percent, available } from '../utils/books'
 import { chapterAt } from '../utils/layout'
 import { COLOR, STATUS_BAR_H } from '../utils/constants'
+import { applyDim } from '../utils/dim'
 import { statusBar, parseParams, setProps, tappable, globalData, markStarted } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 
@@ -16,6 +17,7 @@ const BTN_H = 54
 
 Page({
   onInit(params) {
+    applyDim()
     const p = parseParams(params)
     markStarted()
     this.id = String(p.id || '')

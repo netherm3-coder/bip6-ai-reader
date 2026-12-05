@@ -1,4 +1,4 @@
-// Меню книги: зміст, розмір шрифту, перехід на ±10 %, жест руки, видалення.
+// Меню книги: зміст, розмір шрифту, яскравість, перехід на ±10 %, жест руки, видалення.
 
 import * as hmUI from '@zos/ui'
 import { back, push } from '@zos/router'
@@ -9,6 +9,7 @@ import {
 } from '../utils/books'
 import { relist } from '../utils/booksync'
 import { COLOR, STATUS_BAR_H } from '../utils/constants'
+import { applyDim, dimPercent } from '../utils/dim'
 import { statusBar, parseParams, setProps, textHeight, globalData, markStarted } from '../utils/ui'
 import { holdScreen, refreshScreen, releaseScreen, wakeRelaunch } from '../utils/screen'
 
@@ -17,6 +18,7 @@ const GAP = 12
 
 Page({
   onInit(params) {
+    applyDim()
     const p = parseParams(params)
     markStarted()
     this.id = String(p.id || '')
@@ -63,6 +65,10 @@ Page({
     this.small('A+', W - 24 - 92, y, () => this.font(1))
     this.fontW = this.center('', y)
     this.renderFont()
+    y += BTN_H + GAP
+
+    // Затемнення екрана (page/dim): повернешся — меню й книга вже з новими кольорами.
+    this.button('Яскравість · ' + dimPercent() + '%', y, () => this.go('page/dim'))
     y += BTN_H + GAP
 
     // Перехід: [−10%]  37%  [+10%]

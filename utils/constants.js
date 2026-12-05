@@ -1,6 +1,7 @@
 // Кольори й розміри. Екран Bip 6: 390x450, AMOLED, кути з радіусом 86 px.
 
-export const COLOR = {
+// Кольори без затемнення. Поточні — COLOR: utils/dim.js множить їх на рівень затемнення.
+export const BASE_COLOR = {
   BG: 0x000000,
   TEXT: 0xffffff,
   TEXT_SOFT: 0xd8d8d8,
@@ -19,6 +20,8 @@ export const COLOR = {
   DANGER: 0xff6b5e,
   DANGER_PRESS: 0x8a2d26
 }
+
+export const COLOR = Object.assign({}, BASE_COLOR)
 
 // Висота системного рядка стану на квадратних екранах (назва програми + час).
 export const STATUS_BAR_H = 64

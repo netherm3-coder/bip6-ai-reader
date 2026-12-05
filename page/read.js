@@ -17,6 +17,7 @@ import { createMeasure, createSource, createPager, chapterAt } from '../utils/la
 import { startSync, stopSync } from '../utils/booksync'
 import { holdScreen, refreshScreen, releaseScreen, setScreenMode, wakeRelaunch } from '../utils/screen'
 import { COLOR, READER_SCREEN_MS } from '../utils/constants'
+import { applyDim } from '../utils/dim'
 import { statusBar, parseParams, setProps, globalData, markStarted } from '../utils/ui'
 
 const X = 22
@@ -45,6 +46,8 @@ Page(
     state: {},
 
     onInit(params) {
+
+      applyDim()
       const p = parseParams(params)
       this.id = String(p.id || loadCfg().last || '')
       this.history = []
