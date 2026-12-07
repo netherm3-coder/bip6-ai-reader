@@ -2,16 +2,17 @@
 // Мітки — рядки з «#» на початку («#1 ТИПИ», «## Заголовок»), виділені кольором.
 // Якщо в тексті є мітки, унизу екрана — прозора кнопка, видно лише сіру стрілку «▼»:
 // тап — наступна мітка вгорі екрана (після останньої — кінець тексту), утримати —
-// попередня; у кінці стрілка «▲» веде на початок. Нижня фізична кнопка робить те саме.
-// Для цього текст лежить у прокручуваному VIEW_CONTAINER, а кнопка — у другому,
-// нерухомому, поверх нього. Текст без міток показується як раніше.
+// попередня; у кінці стрілка «▲» веде на початок.
+// Бокові кнопки годинника гортають текст: верхня — на екран угору, нижня — униз.
+// Текст лежить у прокручуваному VIEW_CONTAINER (так його можна гортати програмно),
+// кнопка-стрілка — у другому, нерухомому, поверх нього.
 // Унизу тексту — «Яскравість» (затемнення, page/dim): повернешся на те саме місце.
 
 import * as hmUI from '@zos/ui'
 import { back, push, replace } from '@zos/router'
 import { getScrollTop, scrollTo } from '@zos/page'
 import { getDeviceInfo } from '@zos/device'
-import { onKey, offKey, KEY_SHORTCUT, KEY_DOWN, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction'
+import { onKey, offKey, KEY_HOME, KEY_UP, KEY_SELECT, KEY_SHORTCUT, KEY_DOWN, KEY_BACK, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS } from '@zos/interaction'
 import { BasePage } from '@zeppos/zml/base-page'
 import { loadIndex, readText, writeText, markSeen } from '../utils/cache'
 import { splitMarks } from '../utils/marks'
@@ -38,6 +39,11 @@ const JUMP_SRC = 'jump.png'
 const JUMP_PRESS_SRC = 'jump_p.png'
 // Як часто перевіряти, куди прокручено текст (оновлює підпис кнопки після ручного прокручування).
 const POLL_MS = 400
+// Бокова кнопка гортає на екран мінус два рядки, щоб не губити, де читав.
+const KEY_OVERLAP = 70
+// Двокнопковий годинник: верхня — HOME, нижня — SHORTCUT; решта — для інших годинників.
+const KEYS_UP = [KEY_HOME, KEY_UP, KEY_SELECT]
+const KEYS_DOWN = [KEY_SHORTCUT, KEY_DOWN, KEY_BACK]
 
 // Перший рядок дублює назву відповіді (її взято з нього) — не повторюємо.
 function dropTitle(blocks, title) {
@@ -128,8 +134,8 @@ Page(
         dropTitle(blocks, title)
       }
 
-      // Є мітки — текст у прокручуваному контейнері під рядком стану.
-      if (blocks.some((b) => b.mark !== undefined)) {
+      // Текст — у прокручуваному контейнері під рядком стану (гортається програмно).
+      if (text !== null) {
         this.viewH = H - STATUS_BAR_H
         try {
           this.vc = hmUI.createWidget(hmUI.widget.VIEW_CONTAINER, {
@@ -260,15 +266,18 @@ Page(
       y = this.dimButton(y, W) + 12
       y = this.backButton(y, W)
       if (!this.vc) {
+        // Контейнер не створився — звичайна сторінка, гортаємо її саму.
         hmUI.createWidget(hmUI.widget.FILL_RECT, { x: 0, y: y + 40, w: W, h: 2, radius: 0, color: COLOR.BG })
+        this.pageMax = Math.max(0, y + 42 - H)
+        this.watchKeys()
         this.restoreScroll()
         return
       }
-      // Унизу місце під кнопку, щоб «До списку» не ховалася за нею.
-      y += JUMP_H + JUMP_BOTTOM + 20
+      // Унизу місце під кнопку-стрілку, щоб «До списку» не ховалася за нею.
+      y += (this.marks.length ? JUMP_H + JUMP_BOTTOM : 0) + 20
       this.add(hmUI.widget.FILL_RECT, { x: 0, y, w: W, h: 2, radius: 0, color: COLOR.BG })
       this.maxScroll = Math.max(0, y + 2 - this.viewH)
-      this.makeJump()
+      if (this.marks.length) this.makeJump()
       this.watchKeys()
       this.watchDebug(stamp)
       this.startPoll()
@@ -601,15 +610,15 @@ Page(
       setProps(this.debugText, { x: 16, y: 0, w: this.W - 32, h: 34, text })
     },
 
-    // Нижня кнопка годинника: натиснути — наступна мітка, утримати — попередня.
-    // Верхню кнопку й «назад» не чіпаємо.
+    // Бокові кнопки: натиснути верхню — на екран угору, нижню — униз. Довге натискання
+    // лишається системним.
     watchKeys() {
       try {
         onKey({
           callback: (key, ev) => {
-            if (key !== KEY_SHORTCUT && key !== KEY_DOWN) return false
-            if (ev === KEY_EVENT_CLICK) this.jumpNext()
-            else if (ev === KEY_EVENT_LONG_PRESS) this.jumpPrev()
+            const dir = KEYS_DOWN.indexOf(key) >= 0 ? 1 : KEYS_UP.indexOf(key) >= 0 ? -1 : 0
+            if (!dir || ev === KEY_EVENT_LONG_PRESS) return false
+            if (ev === KEY_EVENT_CLICK) this.scrollKey(dir)
             return true
           }
         })
@@ -617,6 +626,27 @@ Page(
       } catch (e) {
         this.keys = false
       }
+    },
+
+    scrollKey(dir) {
+      if (this.destroyed) return
+      if (this.vc) {
+        const top = this.currentTop()
+        const next = this.clampTop(top + dir * Math.max(120, this.viewH - KEY_OVERLAP))
+        if (Math.abs(next - top) < 2) return
+        this.setTop(next)
+        this.updateJump()
+        return
+      }
+      let top = 0
+      try {
+        top = Math.abs(getScrollTop() || 0)
+      } catch (e) {}
+      const next = Math.min(this.pageMax || 0, Math.max(0, top + dir * Math.max(120, this.H - STATUS_BAR_H - KEY_OVERLAP)))
+      if (Math.abs(next - top) < 2) return
+      try {
+        scrollTo({ y: -next })
+      } catch (e) {}
     },
 
     // ---------- завантаження з телефона ----------

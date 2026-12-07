@@ -1,11 +1,15 @@
 // Читання книги сторінками. Торкнись праворуч — далі, ліворуч — назад; свайп угору чи
-// вниз — те саме; торкнись назви розділу вгорі чи рядка внизу — меню.
+// вниз — те саме; бокові кнопки: нижня — далі, верхня — назад; торкнись назви розділу
+// вгорі чи рядка внизу — меню.
 // Місце запам'ятовується на кожній сторінці. Працює без телефона.
 
 import * as hmUI from '@zos/ui'
 import { back, push, replace } from '@zos/router'
 import { getDeviceInfo } from '@zos/device'
-import { onGesture, offGesture, GESTURE_UP, GESTURE_DOWN, GESTURE_RIGHT } from '@zos/interaction'
+import {
+  onGesture, offGesture, GESTURE_UP, GESTURE_DOWN, GESTURE_RIGHT,
+  onKey, offKey, KEY_HOME, KEY_UP, KEY_SELECT, KEY_SHORTCUT, KEY_DOWN, KEY_BACK, KEY_EVENT_CLICK, KEY_EVENT_LONG_PRESS
+} from '@zos/interaction'
 import { setScrollLock } from '@zos/page'
 import { Time } from '@zos/sensor'
 import { BasePage } from '@zeppos/zml/base-page'
@@ -27,6 +31,9 @@ const TEXT_BOTTOM = 412
 const MAX_ROWS = 12
 const MENU_TOP = 50
 const MENU_BOTTOM = 410
+// Двокнопковий годинник: верхня — HOME, нижня — SHORTCUT; решта — для інших годинників.
+const KEYS_BACK = [KEY_HOME, KEY_UP, KEY_SELECT]
+const KEYS_NEXT = [KEY_SHORTCUT, KEY_DOWN, KEY_BACK]
 
 function pad(n) {
   return (n < 10 ? '0' : '') + n
@@ -110,6 +117,23 @@ Page(
           }
         })
       } catch (e) {}
+      // Бокові кнопки: нижня — далі, верхня — назад. Довге натискання лишається системним.
+      try {
+        onKey({
+          callback: (key, ev) => {
+            const dir = KEYS_NEXT.indexOf(key) >= 0 ? 1 : KEYS_BACK.indexOf(key) >= 0 ? -1 : 0
+            if (!dir || ev === KEY_EVENT_LONG_PRESS) return false
+            if (ev === KEY_EVENT_CLICK) {
+              if (dir > 0) this.next()
+              else this.prev()
+            }
+            return true
+          }
+        })
+        this.keys = true
+      } catch (e) {
+        this.keys = false
+      }
 
       if (this.closeIfAsked()) return
       this.load()
@@ -358,6 +382,11 @@ Page(
       try {
         offGesture()
       } catch (e) {}
+      if (this.keys) {
+        try {
+          offKey()
+        } catch (e) {}
+      }
       if (this.m && this.m.dirty()) saveWidths(this.m.size, this.m.dump())
       releaseScreen()
     }
